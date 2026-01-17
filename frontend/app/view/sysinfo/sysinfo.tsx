@@ -48,6 +48,17 @@ function defaultMemMeta(name: string, maxY: string): TimeSeriesMeta {
     };
 }
 
+function defaultGpuMeta(name: string): TimeSeriesMeta {
+    return {
+        name: name,
+        label: "%",
+        miny: 0,
+        maxy: 100,
+        color: "#76b900",
+        decimalPlaces: 0,
+    };
+}
+
 const PlotTypes: Object = {
     CPU: function (dataItem: DataItem): Array<string> {
         return ["cpu"];
@@ -67,6 +78,20 @@ const PlotTypes: Object = {
                 return valA - valB;
             });
     },
+    GPU: function (dataItem: DataItem): Array<string> {
+        return Object.keys(dataItem).indexOf("gpu") !== -1 ? ["gpu"] : [];
+    },
+    "All GPU": function (dataItem: DataItem): Array<string> {
+        // Only match gpu:0, gpu:1, etc. (not gpu:0:mem:used or gpu:mem:total)
+        const gpuPattern = /^gpu:\d+$/;
+        return Object.keys(dataItem)
+            .filter((item) => gpuPattern.test(item))
+            .sort((a, b) => {
+                const valA = parseInt(a.replace("gpu:", ""));
+                const valB = parseInt(b.replace("gpu:", ""));
+                return valA - valB;
+            });
+    },
 };
 
 const DefaultPlotMeta = {
@@ -78,7 +103,9 @@ const DefaultPlotMeta = {
 };
 for (let i = 0; i < 32; i++) {
     DefaultPlotMeta[`cpu:${i}`] = defaultCpuMeta(`Core ${i}`);
+    DefaultPlotMeta[`gpu:${i}`] = defaultGpuMeta(`GPU ${i}`);
 }
+DefaultPlotMeta["gpu"] = defaultGpuMeta("GPU %");
 
 function convertWaveEventToDataItem(event: WaveEvent): DataItem {
     const eventData: TimeSeriesData = event.data;
@@ -403,6 +430,49 @@ type SingleLinePlotProps = {
     targetLen: number;
 };
 
+// Helper function to format memory size (MB -> appropriate unit)
+function formatMemorySize(mb: number): string {
+    if (mb >= 1024) {
+        return (mb / 1024).toFixed(1) + "GB";
+    }
+    return Math.round(mb) + "MB";
+}
+
+// Helper function to get GPU memory info from data
+function getGpuMemoryInfo(
+    plotData: Array<DataItem>,
+    yval: string
+): { used: number; total: number } | null {
+    if (plotData.length === 0) return null;
+    const latestData = plotData[plotData.length - 1];
+    if (!latestData) return null;
+
+    // Determine which GPU's memory to show
+    let memUsedKey: string;
+    let memTotalKey: string;
+
+    if (yval === "gpu") {
+        // Aggregate GPU - show total memory
+        memUsedKey = "gpu:mem:used";
+        memTotalKey = "gpu:mem:total";
+    } else if (yval.startsWith("gpu:") && !yval.includes("mem")) {
+        // Individual GPU (e.g., "gpu:0", "gpu:1")
+        const gpuIndex = yval.split(":")[1];
+        memUsedKey = `gpu:${gpuIndex}:mem:used`;
+        memTotalKey = `gpu:${gpuIndex}:mem:total`;
+    } else {
+        return null;
+    }
+
+    const used = latestData[memUsedKey];
+    const total = latestData[memTotalKey];
+
+    if (used != null && total != null && !isNaN(used) && !isNaN(total)) {
+        return { used, total };
+    }
+    return null;
+}
+
 function SingleLinePlot({
     plotData,
     yval,
@@ -510,15 +580,45 @@ function SingleLinePlot({
         marks: marks,
     });
 
+    const plotContainerRef = React.useRef<HTMLDivElement>(null);
+
     React.useEffect(() => {
-        containerRef.current.append(plot);
+        plotContainerRef.current?.append(plot);
 
         return () => {
             plot.remove();
         };
     }, [plot, plotWidth, plotHeight]);
 
-    return <div ref={containerRef} className="min-h-[100px]" />;
+    // Get GPU memory info if this is a GPU plot
+    const gpuMemInfo = yval.startsWith("gpu") ? getGpuMemoryInfo(plotData, yval) : null;
+
+    // Calculate responsive font size based on plot dimensions (scales with window)
+    const memFontSize = Math.max(10, Math.min(16, Math.floor(plotHeight * 0.08)));
+
+    return (
+        <div ref={containerRef} className="min-h-[100px] relative">
+            <div ref={plotContainerRef} className="w-full h-full" />
+            {gpuMemInfo && (
+                <div
+                    className="absolute pointer-events-none font-mono"
+                    style={{
+                        top: `${Math.max(2, plotHeight * 0.02)}px`,
+                        right: `${Math.max(4, plotWidth * 0.02)}px`,
+                        padding: `${memFontSize * 0.2}px ${memFontSize * 0.5}px`,
+                        borderRadius: `${memFontSize * 0.25}px`,
+                        fontSize: `${memFontSize}px`,
+                        backgroundColor: "rgba(0, 0, 0, 0.7)",
+                        color: "#76b900",
+                        border: "1px solid rgba(118, 185, 0, 0.5)",
+                        zIndex: 100,
+                    }}
+                >
+                    {formatMemorySize(gpuMemInfo.used)} / {formatMemorySize(gpuMemInfo.total)}
+                </div>
+            )}
+        </div>
+    );
 }
 
 const SysinfoViewInner = React.memo(({ model }: SysinfoViewProps) => {
